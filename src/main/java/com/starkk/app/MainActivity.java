@@ -2,37 +2,53 @@ package com.starkk.app;
 
 import android.animation.ObjectAnimator;
 import android.app.*;
-import android.content.Intent;
+import android.content.*;
 import android.content.pm.*;
 import android.database.Cursor;
 import android.graphics.*;
-import android.graphics.drawable.Icon;
-import android.media.MediaPlayer;
+import android.graphics.drawable.*;
+import android.media.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
+import android.text.*;
 import android.view.*;
-import android.view.animation.*;
+import android.view.animation.LinearInterpolator;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
 
 public class MainActivity extends Activity {
-    private final List<File> files = new ArrayList<>();
+    static final int GREEN = Color.rgb(30, 215, 96), DARK = Color.rgb(18, 18, 18), CARD = Color.rgb(45, 45, 45);
+    private final List<File> shown = new ArrayList<>(), queue = new ArrayList<>();
+    private final Set<String> liked = new HashSet<>();
+    private final Map<String, Bitmap> thumbs = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private ArrayAdapter<String> adapter;
-    private ListView list;
+    private SharedPreferences prefs;
+    private BaseAdapter adapter;
     private MediaPlayer player;
-    private boolean ready;
     private File current;
-    private TextView now;
+    private boolean ready, shuffle, repeat;
+    private int tab, slide, ticks;
+    private String query = "";
+    private TextView heading, miniTitle, bigTitle, time, heart, bannerTitle;
+    private TextView[] nav = new TextView[3];
+    private ImageView logo, background, banner, disc, blur, splashLogo;
+    private Button playButton;
     private SeekBar seek;
-    private ImageView logo, background;
+    private EditText search;
+    private ListView list;
+    private ScrollView profile;
+    private FrameLayout bannerBox, full;
     private ObjectAnimator spin;
 
     private final Runnable tick = new Runnable() {
         public void run() {
-            if (player != null && ready) seek.setProgress(player.getCurrentPosition());
+            if (ready) {
+                seek.setProgress(player.getCurrentPosition());
+                time.setText(clock(player.getCurrentPosition()) + " / " + clock(player.getDuration()));
+            }
+            if (++ticks % 6 == 0) nextSlide();
             handler.postDelayed(this, 500);
         }
     };
@@ -40,109 +56,425 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        prefs = getSharedPreferences("starkk", MODE_PRIVATE);
+        liked.addAll(prefs.getStringSet("liked", new HashSet<>()));
         FrameLayout screen = new FrameLayout(this);
-        screen.setBackgroundColor(Color.rgb(18, 18, 24));
-        background = new ImageView(this);
-        background.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        background.setAlpha(0.3f);
+        screen.setBackgroundColor(DARK);
+        background = image();
+        background.setAlpha(0.35f);
         screen.addView(background, new FrameLayout.LayoutParams(-1, -1));
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(32, 48, 32, 32);
+        LinearLayout root = column();
         screen.addView(root);
 
-        logo = new ImageView(this);
-        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        logo.setImageResource(android.R.drawable.ic_media_play);
-        logo.setOutlineProvider(new ViewOutlineProvider() {
-            public void getOutline(View v, Outline o) {
-                o.setOval(0, 0, v.getWidth(), v.getHeight());
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        logo = circle();
+        header.addView(logo, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        heading = text("Starkk", 24, Color.WHITE);
+        heading.setPadding(dp(12), 0, 0, 0);
+        header.addView(heading);
+        root.addView(header);
+
+        search = new EditText(this);
+        search.setHint("Gaana dhoondein");
+        search.setSingleLine();
+        search.setTextColor(Color.WHITE);
+        search.setHintTextColor(Color.GRAY);
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(Editable s) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                query = s.toString().toLowerCase();
+                refresh();
             }
         });
-        logo.setClipToOutline(true);
-        logo.setOnClickListener(v -> pick("image/*", 2));
-        LinearLayout.LayoutParams round = new LinearLayout.LayoutParams(320, 320);
-        round.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(logo, round);
+        root.addView(search);
 
-        spin = ObjectAnimator.ofFloat(logo, "rotation", 0f, 360f);
-        spin.setDuration(8000);
-        spin.setInterpolator(new LinearInterpolator());
-        spin.setRepeatCount(ObjectAnimator.INFINITE);
-
-        root.addView(button("+ Gaane add karein", v -> pick("audio/*", 1)));
-        root.addView(button("Background photo badlein", v -> pick("image/*", 3)));
-        root.addView(button("Logo ka home screen shortcut", v -> shortcut()));
+        bannerBox = new FrameLayout(this);
+        banner = image();
+        banner.setBackground(round(CARD, 14));
+        banner.setClipToOutline(true);
+        bannerBox.addView(banner, new FrameLayout.LayoutParams(-1, -1));
+        bannerTitle = text("Profile mein jaakar gaane add karein", 18, Color.WHITE);
+        bannerTitle.setShadowLayer(8, 0, 2, Color.BLACK);
+        bannerTitle.setPadding(dp(14), 0, dp(14), dp(10));
+        bannerBox.addView(bannerTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        bannerBox.setOnClickListener(v -> {
+            if (slide < shown.size()) start(shown.get(slide));
+        });
+        root.addView(bannerBox, new LinearLayout.LayoutParams(-1, dp(160)));
 
         list = new ListView(this);
-        adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        list.setDivider(null);
+        adapter = new BaseAdapter() {
+            public int getCount() { return shown.size(); }
+            public Object getItem(int i) { return shown.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, ViewGroup parent) {
+                File f = shown.get(i);
+                LinearLayout line = new LinearLayout(MainActivity.this);
+                line.setGravity(Gravity.CENTER_VERTICAL);
+                line.setPadding(0, dp(8), 0, dp(8));
+                ImageView thumb = image();
+                thumb.setImageBitmap(thumb(f));
+                thumb.setBackground(round(CARD, 8));
+                thumb.setClipToOutline(true);
+                line.addView(thumb, new LinearLayout.LayoutParams(dp(50), dp(50)));
+                TextView name = text(title(f), 16, f.equals(current) ? GREEN : Color.WHITE);
+                name.setSingleLine();
+                name.setPadding(dp(12), 0, dp(8), 0);
+                line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                TextView like = text(liked.contains(f.getName()) ? "♥" : "♡", 28, GREEN);
+                like.setPadding(dp(10), 0, dp(4), 0);
+                like.setOnClickListener(v -> like(f));
+                line.addView(like);
+                return line;
+            }
+        };
         list.setAdapter(adapter);
-        list.setLayoutAnimation(new LayoutAnimationController(
-            AnimationUtils.loadAnimation(this, android.R.anim.slide_in_left), 0.15f));
-        list.setOnItemClickListener((p, v, i, id) -> play(i));
-        list.setOnItemLongClickListener((p, v, i, id) -> {
-            confirmDelete(files.get(i));
-            return true;
-        });
+        list.setOnItemClickListener((p, v, i, id) -> start(shown.get(i)));
+        list.setOnItemLongClickListener((p, v, i, id) -> { options(shown.get(i)); return true; });
         root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        now = new TextView(this);
-        now.setTextColor(Color.WHITE);
-        now.setText("Koi gaana nahi chal raha");
-        root.addView(now);
+        profile = new ScrollView(this);
+        LinearLayout menu = column();
+        menu.addView(button("Our Website", v -> startActivity(new Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://berlinlisten.github.io/akanksha-this-is-for-youuu/")))));
+        menu.addView(button("+ Gaane add karein", v -> pick("audio/*", 1)));
+        menu.addView(button("App logo badlein", v -> pick("image/*", 2)));
+        menu.addView(button("Background photo badlein", v -> pick("image/*", 3)));
+        menu.addView(button("Opening photo badlein", v -> pick("image/*", 4)));
+        menu.addView(button("Home screen par logo shortcut", v -> shortcut()));
+        menu.addView(text("Gaane ki photo badalne ke liye gaane ko der tak dabayein.", 14, Color.LTGRAY));
+        profile.addView(menu);
+        root.addView(profile, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        miniTitle = text("Koi gaana chunein", 15, Color.WHITE);
+        miniTitle.setSingleLine();
+        miniTitle.setBackground(round(CARD, 10));
+        miniTitle.setPadding(dp(14), dp(14), dp(14), dp(14));
+        miniTitle.setOnClickListener(v -> { if (current != null) openPlayer(); });
+        root.addView(miniTitle);
+
+        LinearLayout bar = new LinearLayout(this);
+        String[] names = {"⌂\nHome", "♥\nFavourite", "☺\nMy Profile"};
+        for (int i = 0; i < 3; i++) {
+            final int n = i;
+            nav[i] = text(names[i], 13, Color.WHITE);
+            nav[i].setGravity(Gravity.CENTER);
+            nav[i].setPadding(0, dp(8), 0, 0);
+            nav[i].setOnClickListener(v -> show(n));
+            bar.addView(nav[i], new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(bar);
+
+        buildPlayer();
+        screen.addView(full);
+
+        FrameLayout splash = new FrameLayout(this);
+        splash.setBackgroundColor(DARK);
+        splash.setClickable(true);
+        ImageView intro = image();
+        splash.addView(intro, new FrameLayout.LayoutParams(-1, -1));
+        splashLogo = circle();
+        splash.addView(splashLogo, new FrameLayout.LayoutParams(dp(140), dp(140), Gravity.CENTER));
+        screen.addView(splash);
+
+        setContentView(screen);
+        show(0);
+        loadImages();
+        show(intro, "intro");
+        splashLogo.setScaleX(0.3f);
+        splashLogo.setScaleY(0.3f);
+        splashLogo.animate().scaleX(1).scaleY(1).setDuration(900);
+        handler.postDelayed(() -> splash.animate().alpha(0).setDuration(500)
+            .withEndAction(() -> splash.setVisibility(View.GONE)), 2200);
+        handler.post(tick);
+    }
+
+    private void buildPlayer() {
+        full = new FrameLayout(this);
+        full.setBackgroundColor(DARK);
+        full.setClickable(true);
+        full.setVisibility(View.GONE);
+        blur = image();
+        blur.setColorFilter(Color.argb(130, 0, 0, 0), PorterDuff.Mode.SRC_ATOP);
+        full.addView(blur, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout box = column();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        full.addView(box);
+        box.addView(button("Band karein ⌄", v -> closePlayer()), new LinearLayout.LayoutParams(-2, -2));
+        disc = circle();
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(260), dp(260));
+        size.setMargins(0, dp(16), 0, dp(16));
+        box.addView(disc, size);
+        spin = ObjectAnimator.ofFloat(disc, "rotation", 0f, 360f);
+        spin.setDuration(9000);
+        spin.setRepeatCount(ObjectAnimator.INFINITE);
+        spin.setInterpolator(new LinearInterpolator());
+        bigTitle = text("", 20, Color.WHITE);
+        bigTitle.setGravity(Gravity.CENTER);
+        bigTitle.setMaxLines(2);
+        box.addView(bigTitle);
+        heart = text("♡", 34, GREEN);
+        heart.setOnClickListener(v -> { if (current != null) like(current); });
+        box.addView(heart);
         seek = new SeekBar(this);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
-                if (fromUser && player != null && ready) player.seekTo(value);
+            public void onProgressChanged(SeekBar s, int value, boolean user) {
+                if (user && ready) player.seekTo(value);
             }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
         });
-        root.addView(seek);
-
-        LinearLayout bar = new LinearLayout(this);
+        box.addView(seek, new LinearLayout.LayoutParams(-1, -2));
+        time = text("0:00 / 0:00", 13, Color.LTGRAY);
+        box.addView(time);
+        LinearLayout controls = new LinearLayout(this);
         LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
-        bar.addView(button("Previous", v -> step(-1)), each);
-        bar.addView(button("Play / Pause", v -> toggle()), each);
-        bar.addView(button("Next", v -> step(1)), each);
-        root.addView(bar);
+        controls.addView(button("⏮", v -> step(-1)), each);
+        playButton = button("▶", v -> toggle());
+        controls.addView(playButton, each);
+        controls.addView(button("⏭", v -> step(1)), each);
+        box.addView(controls);
+        LinearLayout extra = new LinearLayout(this);
+        extra.addView(button("Shuffle: off", v -> {
+            shuffle = !shuffle;
+            ((Button) v).setText(shuffle ? "Shuffle: on" : "Shuffle: off");
+        }), each);
+        extra.addView(button("Repeat: off", v -> {
+            repeat = !repeat;
+            ((Button) v).setText(repeat ? "Repeat: on" : "Repeat: off");
+        }), each);
+        box.addView(extra);
+    }
 
-        setContentView(screen);
-        showImage("logo", logo);
-        showImage("bg", background);
+    private void show(int n) {
+        tab = n;
+        heading.setText(n == 0 ? "Starkk" : n == 1 ? "Favourite" : "My Profile");
+        for (int i = 0; i < 3; i++) nav[i].setTextColor(i == n ? GREEN : Color.WHITE);
+        search.setVisibility(n == 0 ? View.VISIBLE : View.GONE);
+        bannerBox.setVisibility(n == 0 ? View.VISIBLE : View.GONE);
+        list.setVisibility(n == 2 ? View.GONE : View.VISIBLE);
+        profile.setVisibility(n == 2 ? View.VISIBLE : View.GONE);
         refresh();
-        handler.post(tick);
-    }
-
-    private Button button(String text, View.OnClickListener action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setOnClickListener(action);
-        b.setOnTouchListener((v, e) -> {
-            float size = e.getAction() == MotionEvent.ACTION_DOWN ? 0.93f : 1f;
-            if (e.getAction() != MotionEvent.ACTION_MOVE)
-                v.animate().scaleX(size).scaleY(size).setDuration(100);
-            return false;
-        });
-        return b;
-    }
-
-    private File songDir() {
-        File dir = new File(getFilesDir(), "songs");
-        dir.mkdirs();
-        return dir;
     }
 
     private void refresh() {
-        files.clear();
+        shown.clear();
         File[] all = songDir().listFiles();
-        if (all != null) files.addAll(Arrays.asList(all));
-        Collections.sort(files);
-        adapter.clear();
-        for (File f : files) adapter.add(f.getName());
-        list.scheduleLayoutAnimation();
+        if (all != null) {
+            Arrays.sort(all);
+            for (File f : all) {
+                boolean match = tab == 1 ? liked.contains(f.getName())
+                    : f.getName().toLowerCase().contains(query);
+                if (match) shown.add(f);
+            }
+        }
+        adapter.notifyDataSetChanged();
+        slide = -1;
+        nextSlide();
+    }
+
+    private void nextSlide() {
+        if (shown.isEmpty()) {
+            banner.setImageDrawable(null);
+            bannerTitle.setText("Profile mein jaakar gaane add karein");
+            return;
+        }
+        slide = (slide + 1) % shown.size();
+        banner.setImageBitmap(thumb(shown.get(slide)));
+        bannerTitle.setText(title(shown.get(slide)));
+        banner.setAlpha(0f);
+        banner.animate().alpha(1f).setDuration(600);
+    }
+
+    private Bitmap decode(byte[] data, int max) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        o.inSampleSize = Math.max(1, Math.max(o.outWidth, o.outHeight) / max);
+        o.inJustDecodeBounds = false;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+    }
+
+    private Bitmap load(File f, int max) {
+        if (!f.exists()) return null;
+        try (InputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+            return decode(out.toByteArray(), max);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Bitmap appLogo() {
+        Bitmap b = load(new File(getFilesDir(), "logo"), 500);
+        if (b != null) return b;
+        int id = getResources().getIdentifier("logo", "drawable", getPackageName());
+        return id == 0 ? null : BitmapFactory.decodeResource(getResources(), id);
+    }
+
+    private Bitmap cover(File song, int max) {
+        Bitmap b = load(new File(coverDir(), song.getName()), max);
+        if (b != null) return b;
+        try {
+            MediaMetadataRetriever r = new MediaMetadataRetriever();
+            r.setDataSource(song.getPath());
+            byte[] picture = r.getEmbeddedPicture();
+            r.release();
+            if (picture != null) return decode(picture, max);
+        } catch (Exception ignored) { }
+        return appLogo();
+    }
+
+    private Bitmap thumb(File f) {
+        Bitmap b = thumbs.get(f.getName());
+        if (b == null) {
+            b = cover(f, 400);
+            if (b != null) thumbs.put(f.getName(), b);
+        }
+        return b;
+    }
+
+    private void loadImages() {
+        Bitmap b = appLogo();
+        if (b != null) {
+            logo.setImageBitmap(b);
+            splashLogo.setImageBitmap(b);
+        }
+        show(background, "bg");
+    }
+
+    private void show(ImageView view, String name) {
+        Bitmap b = load(new File(getFilesDir(), name), 1080);
+        if (b != null) view.setImageBitmap(b);
+    }
+
+    private void showCover() {
+        Bitmap b = cover(current, 800);
+        disc.setImageBitmap(b);
+        if (b == null) blur.setImageDrawable(null);
+        else blur.setImageBitmap(Bitmap.createScaledBitmap(
+            Bitmap.createScaledBitmap(b, 24, 24, true), 240, 240, true));
+    }
+
+    private void start(File f) {
+        queue.clear();
+        queue.addAll(shown);
+        play(f);
+        openPlayer();
+    }
+
+    private void play(File f) {
+        stop();
+        current = f;
+        miniTitle.setText("♪  " + title(f));
+        bigTitle.setText(title(f));
+        heart.setText(liked.contains(f.getName()) ? "♥" : "♡");
+        showCover();
+        try {
+            player = new MediaPlayer();
+            player.setDataSource(f.getPath());
+            player.setOnPreparedListener(p -> {
+                ready = true;
+                seek.setMax(p.getDuration());
+                p.start();
+                spin.start();
+                playButton.setText("⏸");
+            });
+            player.setOnCompletionListener(p -> {
+                if (repeat) p.start();
+                else step(1);
+            });
+            player.setOnErrorListener((p, a, b) -> {
+                stop();
+                miniTitle.setText("Ye file play nahi ho payi");
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            stop();
+            miniTitle.setText("Ye file play nahi ho payi");
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    private void step(int direction) {
+        if (queue.isEmpty()) return;
+        int size = queue.size();
+        int i = shuffle ? new Random().nextInt(size) : queue.indexOf(current) + direction;
+        play(queue.get((i + size) % size));
+    }
+
+    private void toggle() {
+        if (!ready) return;
+        if (player.isPlaying()) {
+            player.pause();
+            spin.pause();
+            playButton.setText("▶");
+        } else {
+            player.start();
+            spin.resume();
+            playButton.setText("⏸");
+        }
+    }
+
+    private void stop() {
+        if (player != null) player.release();
+        player = null;
+        ready = false;
+        spin.cancel();
+        seek.setProgress(0);
+        playButton.setText("▶");
+    }
+
+    private void like(File f) {
+        if (!liked.remove(f.getName())) liked.add(f.getName());
+        prefs.edit().putStringSet("liked", new HashSet<>(liked)).apply();
+        if (f.equals(current)) heart.setText(liked.contains(f.getName()) ? "♥" : "♡");
+        refresh();
+    }
+
+    private void options(File f) {
+        new AlertDialog.Builder(this).setTitle(title(f))
+            .setItems(new String[]{"Photo badlein", "Delete"}, (d, which) -> {
+                if (which == 0) {
+                    prefs.edit().putString("coverFor", f.getName()).apply();
+                    pick("image/*", 5);
+                    return;
+                }
+                if (f.equals(current)) {
+                    stop();
+                    current = null;
+                    miniTitle.setText("Koi gaana chunein");
+                }
+                queue.remove(f);
+                new File(coverDir(), f.getName()).delete();
+                f.delete();
+                refresh();
+            }).show();
+    }
+
+    private void openPlayer() {
+        full.setVisibility(View.VISIBLE);
+        full.setTranslationY(getResources().getDisplayMetrics().heightPixels);
+        full.animate().translationY(0).setDuration(300).withEndAction(null);
+    }
+
+    private void closePlayer() {
+        full.animate().translationY(full.getHeight()).setDuration(250)
+            .withEndAction(() -> full.setVisibility(View.GONE));
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (full.getVisibility() == View.VISIBLE) closePlayer();
+        else if (tab != 0) show(0);
+        else super.onBackPressed();
     }
 
     private void pick(String type, int request) {
@@ -160,20 +492,19 @@ public class MainActivity extends Activity {
         if (data.getClipData() != null) {
             for (int i = 0; i < data.getClipData().getItemCount(); i++)
                 uris.add(data.getClipData().getItemAt(i).getUri());
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
+        } else if (data.getData() != null) uris.add(data.getData());
         if (uris.isEmpty()) return;
         new Thread(() -> {
-            if (request == 1) {
-                for (Uri u : uris) copy(u, new File(songDir(), nameOf(u)));
-            } else {
-                copy(uris.get(0), new File(getFilesDir(), request == 2 ? "logo" : "bg"));
-            }
+            if (request == 1) for (Uri u : uris) copy(u, new File(songDir(), nameOf(u)));
+            else if (request == 5) copy(uris.get(0), new File(coverDir(), prefs.getString("coverFor", "")));
+            else copy(uris.get(0), new File(getFilesDir(),
+                request == 2 ? "logo" : request == 3 ? "bg" : "intro"));
             runOnUiThread(() -> {
-                if (request == 1) refresh();
-                else if (request == 2) showImage("logo", logo);
-                else showImage("bg", background);
+                thumbs.clear();
+                loadImages();
+                refresh();
+                if (current != null) showCover();
+                Toast.makeText(this, "Ho gaya", Toast.LENGTH_SHORT).show();
             });
         }).start();
     }
@@ -189,7 +520,7 @@ public class MainActivity extends Activity {
     }
 
     private void copy(Uri uri, File target) {
-        File temp = new File(getCacheDir(), "incoming-" + System.nanoTime());
+        File temp = new File(getCacheDir(), "in-" + System.nanoTime());
         try (InputStream in = getContentResolver().openInputStream(uri);
              OutputStream out = new FileOutputStream(temp)) {
             byte[] buffer = new byte[8192];
@@ -202,116 +533,78 @@ public class MainActivity extends Activity {
         temp.renameTo(target);
     }
 
-    private Bitmap load(File f) {
-        if (!f.exists()) return null;
-        try {
-            if (Build.VERSION.SDK_INT >= 28) {
-                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(f), (d, info, s) -> {
-                    int big = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
-                    d.setTargetSampleSize(Math.max(1, big / 1080));
-                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                });
-            }
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 4;
-            return BitmapFactory.decodeFile(f.getPath(), o);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private void showImage(String name, ImageView view) {
-        new Thread(() -> {
-            Bitmap b = load(new File(getFilesDir(), name));
-            if (b == null) return;
-            runOnUiThread(() -> {
-                float full = view == background ? 0.3f : 1f;
-                view.setImageBitmap(b);
-                view.setAlpha(0f);
-                view.animate().alpha(full).setDuration(400);
-            });
-        }).start();
-    }
-
     private void shortcut() {
-        Bitmap b = load(new File(getFilesDir(), "logo"));
-        if (b == null || Build.VERSION.SDK_INT < 26) {
-            now.setText("Pehle logo lagayein (Android 8 ya naya chahiye)");
-            return;
-        }
-        int side = Math.min(b.getWidth(), b.getHeight());
-        Bitmap square = Bitmap.createBitmap(b, (b.getWidth() - side) / 2,
-            (b.getHeight() - side) / 2, side, side);
+        Bitmap b = appLogo();
+        if (b == null || Build.VERSION.SDK_INT < 26) return;
         ShortcutInfo info = new ShortcutInfo.Builder(this, "s" + System.currentTimeMillis())
             .setShortLabel("Starkk")
-            .setIcon(Icon.createWithBitmap(Bitmap.createScaledBitmap(square, 192, 192, true)))
+            .setIcon(Icon.createWithBitmap(Bitmap.createScaledBitmap(b, 192, 192, true)))
             .setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN))
             .build();
         getSystemService(ShortcutManager.class).requestPinShortcut(info, null);
     }
 
-    private void play(int i) {
-        stop();
-        current = files.get(i);
-        try {
-            player = new MediaPlayer();
-            player.setDataSource(current.getPath());
-            player.setOnPreparedListener(p -> {
-                ready = true;
-                seek.setMax(p.getDuration());
-                p.start();
-                spin.start();
-            });
-            player.setOnCompletionListener(p -> step(1));
-            player.setOnErrorListener((p, what, extra) -> {
-                stop();
-                now.setText("Ye file play nahi ho payi");
-                return true;
-            });
-            now.setText("Chal raha hai: " + current.getName());
-            player.prepareAsync();
-        } catch (Exception e) {
-            stop();
-            now.setText("Ye file play nahi ho payi");
-        }
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable round(int color, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radius));
+        return d;
     }
 
-    private void step(int direction) {
-        if (files.isEmpty()) return;
-        int i = files.indexOf(current) + direction;
-        play((i + files.size()) % files.size());
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(16), dp(24), dp(16), dp(10));
+        return l;
     }
 
-    private void toggle() {
-        if (player == null) step(1);
-        else if (!ready) return;
-        else if (player.isPlaying()) {
-            player.pause();
-            spin.pause();
-        } else {
-            player.start();
-            spin.resume();
-        }
+    private TextView text(String s, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        return t;
     }
 
-    private void stop() {
-        if (player != null) player.release();
-        player = null;
-        ready = false;
-        spin.cancel();
-        seek.setProgress(0);
+    private Button button(String s, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(round(CARD, 24));
+        b.setOnClickListener(action);
+        return b;
     }
 
-    private void confirmDelete(File f) {
-        new AlertDialog.Builder(this)
-            .setMessage(f.getName() + " delete karein?")
-            .setPositiveButton("Haan", (d, w) -> {
-                if (f.equals(current)) stop();
-                f.delete();
-                refresh();
-            })
-            .setNegativeButton("Nahi", null)
-            .show();
+    private ImageView image() {
+        ImageView v = new ImageView(this);
+        v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        return v;
+    }
+
+    private ImageView circle() {
+        ImageView v = image();
+        v.setBackground(round(GREEN, 200));
+        v.setClipToOutline(true);
+        return v;
+    }
+
+    private String title(File f) { return f.getName().replaceFirst("\\.[^.]+$", ""); }
+
+    private String clock(int ms) {
+        return String.format(Locale.US, "%d:%02d", ms / 60000, ms / 1000 % 60);
+    }
+
+    private File songDir() { return folder("songs"); }
+
+    private File coverDir() { return folder("covers"); }
+
+    private File folder(String name) {
+        File dir = new File(getFilesDir(), name);
+        dir.mkdirs();
+        return dir;
     }
 
     @Override
