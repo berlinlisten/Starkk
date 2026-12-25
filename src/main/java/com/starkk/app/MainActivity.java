@@ -14,6 +14,7 @@ import android.provider.OpenableColumns;
 import android.text.*;
 import android.view.*;
 import android.view.animation.LinearInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
@@ -29,6 +30,7 @@ public class MainActivity extends Activity {
     private MediaPlayer player;
     private File current;
     private boolean ready, shuffle, repeat;
+    private int swipe = 1;
     private int tab, slide, ticks;
     private String query = "";
     private TextView heading, miniTitle, bigTitle, time, heart, bannerTitle;
@@ -41,6 +43,8 @@ public class MainActivity extends Activity {
     private ScrollView profile;
     private FrameLayout bannerBox, full;
     private ObjectAnimator spin;
+    private ImageView webLogo, avatar;
+    private TextView nameView, aboutView;
 
     private final Runnable tick = new Runnable() {
         public void run() {
@@ -76,7 +80,7 @@ public class MainActivity extends Activity {
         root.addView(header);
 
         search = new EditText(this);
-        search.setHint("Gaana dhoondein");
+        search.setHint("Search songs");
         search.setSingleLine();
         search.setTextColor(Color.WHITE);
         search.setHintTextColor(Color.GRAY);
@@ -95,7 +99,7 @@ public class MainActivity extends Activity {
         banner.setBackground(round(CARD, 14));
         banner.setClipToOutline(true);
         bannerBox.addView(banner, new FrameLayout.LayoutParams(-1, -1));
-        bannerTitle = text("Profile mein jaakar gaane add karein", 18, Color.WHITE);
+        bannerTitle = text("Add songs from My Profile", 18, Color.WHITE);
         bannerTitle.setShadowLayer(8, 0, 2, Color.BLACK);
         bannerTitle.setPadding(dp(14), 0, dp(14), dp(10));
         bannerBox.addView(bannerTitle, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
@@ -128,6 +132,10 @@ public class MainActivity extends Activity {
                 like.setPadding(dp(10), 0, dp(4), 0);
                 like.setOnClickListener(v -> like(f));
                 line.addView(like);
+                TextView edit = text("✎", 24, Color.LTGRAY);
+                edit.setPadding(dp(10), 0, dp(4), 0);
+                edit.setOnClickListener(v -> changeCover(f));
+                line.addView(edit);
                 return line;
             }
         };
@@ -138,18 +146,75 @@ public class MainActivity extends Activity {
 
         profile = new ScrollView(this);
         LinearLayout menu = column();
-        menu.addView(button("Our Website", v -> startActivity(new Intent(Intent.ACTION_VIEW,
-            Uri.parse("https://berlinlisten.github.io/akanksha-this-is-for-youuu/")))));
-        menu.addView(button("+ Gaane add karein", v -> pick("audio/*", 1)));
-        menu.addView(button("App logo badlein", v -> pick("image/*", 2)));
-        menu.addView(button("Background photo badlein", v -> pick("image/*", 3)));
-        menu.addView(button("Opening photo badlein", v -> pick("image/*", 4)));
-        menu.addView(button("Home screen par logo shortcut", v -> shortcut()));
-        menu.addView(text("Gaane ki photo badalne ke liye gaane ko der tak dabayein.", 14, Color.LTGRAY));
+        TextView person = text("", 20, Color.WHITE);
+        person.setGravity(Gravity.CENTER);
+        person.setBackground(round(Color.rgb(90, 30, 65), 22));
+        person.setPadding(dp(16), dp(18), dp(16), dp(18));
+        person.setText("♥ My Favourite Person ♥\n" + prefs.getString("person", "Tap to add a name"));
+        person.setOnClickListener(v -> {
+            EditText input = new EditText(this);
+            input.setHint("Write a name or message");
+            input.setText(prefs.getString("person", ""));
+            new AlertDialog.Builder(this).setTitle("My Favourite Person").setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String value = input.getText().toString().trim();
+                    if (value.isEmpty()) value = "Tap to add a name";
+                    prefs.edit().putString("person", value).apply();
+                    person.setText("♥ My Favourite Person ♥\n" + value);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        });
+        LinearLayout.LayoutParams below = new LinearLayout.LayoutParams(-1, -2);
+        below.bottomMargin = dp(14);
+        menu.addView(person, below);
+        Romantic web = new Romantic();
+        web.setGravity(Gravity.CENTER_VERTICAL);
+        web.setBackground(round(Color.rgb(70, 20, 50), 22));
+        web.setPadding(dp(16), dp(18), dp(16), dp(18));
+        webLogo = circle();
+        web.addView(webLogo, new LinearLayout.LayoutParams(dp(58), dp(58)));
+        TextView label = text("Our Website\nMade with love ♥", 18, Color.WHITE);
+        label.setPadding(dp(14), 0, 0, 0);
+        web.addView(label);
+        web.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://berlinlisten.github.io/akanksha-this-is-for-youuu/"))));
+        menu.addView(web, new LinearLayout.LayoutParams(-1, -2));
+        for (String axis : new String[]{"scaleX", "scaleY"}) {
+            ObjectAnimator beat = ObjectAnimator.ofFloat(webLogo, axis, 0.88f, 1.1f);
+            beat.setDuration(650);
+            beat.setRepeatCount(ObjectAnimator.INFINITE);
+            beat.setRepeatMode(ObjectAnimator.REVERSE);
+            beat.start();
+        }
+        avatar = circle();
+        avatar.setOnClickListener(v -> pick("image/*", 6));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(dp(110), dp(110));
+        middle.gravity = Gravity.CENTER_HORIZONTAL;
+        middle.topMargin = dp(24);
+        menu.addView(avatar, middle);
+        nameView = text("", 24, Color.WHITE);
+        nameView.setGravity(Gravity.CENTER);
+        nameView.setPadding(0, dp(10), 0, 0);
+        menu.addView(nameView);
+        aboutView = text("", 14, Color.LTGRAY);
+        aboutView.setGravity(Gravity.CENTER);
+        aboutView.setPadding(0, dp(4), 0, dp(12));
+        menu.addView(aboutView);
+        item(menu, "Edit name and about", v -> editProfile());
+        item(menu, "Change profile photo", v -> pick("image/*", 6));
+        item(menu, "+ Add songs", v -> pick("audio/*", 1));
+        item(menu, "Change app logo", v -> pick("image/*", 2));
+        item(menu, "Change background image", v -> pick("image/*", 3));
+        item(menu, "Change opening image", v -> pick("image/*", 4));
+        item(menu, "Add logo to home screen", v -> shortcut());
+        TextView tip = text("Tap ✎ on any song to give it its own photo.", 14, Color.LTGRAY);
+        tip.setPadding(0, dp(16), 0, dp(16));
+        menu.addView(tip);
         profile.addView(menu);
         root.addView(profile, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        miniTitle = text("Koi gaana chunein", 15, Color.WHITE);
+        miniTitle = text("Choose a song", 15, Color.WHITE);
         miniTitle.setSingleLine();
         miniTitle.setBackground(round(CARD, 10));
         miniTitle.setPadding(dp(14), dp(14), dp(14), dp(14));
@@ -182,6 +247,7 @@ public class MainActivity extends Activity {
 
         setContentView(screen);
         show(0);
+        updateProfile();
         loadImages();
         show(intro, "intro");
         splashLogo.setScaleX(0.3f);
@@ -203,9 +269,9 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         full.addView(box);
-        box.addView(button("Band karein ⌄", v -> closePlayer()), new LinearLayout.LayoutParams(-2, -2));
+        box.addView(button("Close ⌄", v -> closePlayer()), new LinearLayout.LayoutParams(-2, -2));
         disc = circle();
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(260), dp(260));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(230), dp(230));
         size.setMargins(0, dp(16), 0, dp(16));
         box.addView(disc, size);
         spin = ObjectAnimator.ofFloat(disc, "rotation", 0f, 360f);
@@ -216,6 +282,9 @@ public class MainActivity extends Activity {
         bigTitle.setGravity(Gravity.CENTER);
         bigTitle.setMaxLines(2);
         box.addView(bigTitle);
+        box.addView(button("Change song photo", v -> {
+            if (current != null) changeCover(current);
+        }), new LinearLayout.LayoutParams(-2, -2));
         heart = text("♡", 34, GREEN);
         heart.setOnClickListener(v -> { if (current != null) like(current); });
         box.addView(heart);
@@ -279,7 +348,7 @@ public class MainActivity extends Activity {
     private void nextSlide() {
         if (shown.isEmpty()) {
             banner.setImageDrawable(null);
-            bannerTitle.setText("Profile mein jaakar gaane add karein");
+            bannerTitle.setText("Add songs from My Profile");
             return;
         }
         slide = (slide + 1) % shown.size();
@@ -347,6 +416,9 @@ public class MainActivity extends Activity {
             splashLogo.setImageBitmap(b);
         }
         show(background, "bg");
+        webLogo.setImageBitmap(b);
+        avatar.setImageBitmap(b);
+        show(avatar, "avatar");
     }
 
     private void show(ImageView view, String name) {
@@ -376,6 +448,7 @@ public class MainActivity extends Activity {
         bigTitle.setText(title(f));
         heart.setText(liked.contains(f.getName()) ? "♥" : "♡");
         showCover();
+        animateSong();
         try {
             player = new MediaPlayer();
             player.setDataSource(f.getPath());
@@ -392,22 +465,112 @@ public class MainActivity extends Activity {
             });
             player.setOnErrorListener((p, a, b) -> {
                 stop();
-                miniTitle.setText("Ye file play nahi ho payi");
+                miniTitle.setText("This file cannot be played");
                 return true;
             });
             player.prepareAsync();
         } catch (Exception e) {
             stop();
-            miniTitle.setText("Ye file play nahi ho payi");
+            miniTitle.setText("This file cannot be played");
         }
         adapter.notifyDataSetChanged();
     }
 
     private void step(int direction) {
         if (queue.isEmpty()) return;
+        swipe = direction;
         int size = queue.size();
         int i = shuffle ? new Random().nextInt(size) : queue.indexOf(current) + direction;
         play(queue.get((i + size) % size));
+    }
+
+    private void animateSong() {
+        disc.animate().cancel();
+        disc.setTranslationX(swipe * dp(320));
+        disc.setScaleX(0.3f);
+        disc.setScaleY(0.3f);
+        disc.setAlpha(0f);
+        disc.animate().translationX(0).scaleX(1).scaleY(1).alpha(1).setDuration(550)
+            .setInterpolator(new OvershootInterpolator());
+        bigTitle.setTranslationY(dp(40));
+        bigTitle.setAlpha(0f);
+        bigTitle.animate().translationY(0).alpha(1).setDuration(500);
+        blur.setAlpha(0f);
+        blur.animate().alpha(1).setDuration(700);
+    }
+
+    private void changeCover(File f) {
+        prefs.edit().putString("coverFor", f.getName()).apply();
+        pick("image/*", 5);
+    }
+
+    private void item(LinearLayout menu, String label, View.OnClickListener action) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(54));
+        p.topMargin = dp(14);
+        menu.addView(button(label, action), p);
+    }
+
+    private void updateProfile() {
+        String name = prefs.getString("name", "Akanksha");
+        nameView.setText(name);
+        aboutView.setText(prefs.getString("about", "Music lover ♥"));
+        search.setHint("Search " + name + "'s songs");
+    }
+
+    private void editProfile() {
+        LinearLayout form = column();
+        EditText name = new EditText(this);
+        name.setHint("Name");
+        name.setText(nameView.getText());
+        EditText about = new EditText(this);
+        about.setHint("About");
+        about.setText(aboutView.getText());
+        form.addView(name);
+        form.addView(about);
+        new AlertDialog.Builder(this).setTitle("Edit profile").setView(form)
+            .setPositiveButton("Save", (d, w) -> {
+                prefs.edit().putString("name", name.getText().toString())
+                    .putString("about", about.getText().toString()).apply();
+                updateProfile();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    class Romantic extends LinearLayout {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF area = new RectF();
+        private final Matrix turn = new Matrix();
+
+        Romantic() {
+            super(MainActivity.this);
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            float w = getWidth(), h = getHeight();
+            long t = SystemClock.uptimeMillis();
+            SweepGradient colors = new SweepGradient(w / 2, h / 2, new int[]{
+                Color.rgb(255, 80, 150), Color.rgb(170, 90, 255), Color.WHITE,
+                Color.rgb(255, 60, 80), Color.rgb(255, 80, 150)}, null);
+            turn.setRotate((t % 3000) * 0.12f, w / 2, h / 2);
+            colors.setLocalMatrix(turn);
+            paint.setShader(colors);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(4));
+            area.set(dp(2), dp(2), w - dp(2), h - dp(2));
+            canvas.drawRoundRect(area, dp(22), dp(22), paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextSize(dp(16));
+            for (int i = 0; i < 6; i++) {
+                float rise = ((t + i * 700) % 4200) / 4200f;
+                paint.setColor(Color.argb((int) (220 * (1 - rise)), 255, 110, 180));
+                canvas.drawText("♥", w * (0.45f + 0.09f * i), h * (1 - rise), paint);
+            }
+            postInvalidateOnAnimation();
+        }
     }
 
     private void toggle() {
@@ -441,16 +604,15 @@ public class MainActivity extends Activity {
 
     private void options(File f) {
         new AlertDialog.Builder(this).setTitle(title(f))
-            .setItems(new String[]{"Photo badlein", "Delete"}, (d, which) -> {
+            .setItems(new String[]{"Change photo", "Delete"}, (d, which) -> {
                 if (which == 0) {
-                    prefs.edit().putString("coverFor", f.getName()).apply();
-                    pick("image/*", 5);
+                    changeCover(f);
                     return;
                 }
                 if (f.equals(current)) {
                     stop();
                     current = null;
-                    miniTitle.setText("Koi gaana chunein");
+                    miniTitle.setText("Choose a song");
                 }
                 queue.remove(f);
                 new File(coverDir(), f.getName()).delete();
@@ -498,13 +660,13 @@ public class MainActivity extends Activity {
             if (request == 1) for (Uri u : uris) copy(u, new File(songDir(), nameOf(u)));
             else if (request == 5) copy(uris.get(0), new File(coverDir(), prefs.getString("coverFor", "")));
             else copy(uris.get(0), new File(getFilesDir(),
-                request == 2 ? "logo" : request == 3 ? "bg" : "intro"));
+                request == 2 ? "logo" : request == 3 ? "bg" : request == 6 ? "avatar" : "intro"));
             runOnUiThread(() -> {
                 thumbs.clear();
                 loadImages();
                 refresh();
                 if (current != null) showCover();
-                Toast.makeText(this, "Ho gaya", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Done", Toast.LENGTH_SHORT).show();
             });
         }).start();
     }
