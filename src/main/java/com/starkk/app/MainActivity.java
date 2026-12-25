@@ -8,6 +8,7 @@ import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.*;
+import android.media.session.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
@@ -43,6 +44,12 @@ public class MainActivity extends Activity {
     private ScrollView profile;
     private FrameLayout bannerBox, full;
     private ObjectAnimator spin;
+    static MainActivity instance;
+    private MediaSession session;
+    private boolean serviceOn;
+    private final AudioManager.OnAudioFocusChangeListener focus = change -> {
+        if (change < 0 && playing()) toggle();
+    };
     private ImageView webLogo, avatar;
     private TextView nameView, aboutView;
 
@@ -60,6 +67,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        instance = this;
+        setupSession();
+        if (Build.VERSION.SDK_INT >= 33)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9);
         prefs = getSharedPreferences("starkk", MODE_PRIVATE);
         liked.addAll(prefs.getStringSet("liked", new HashSet<>()));
         FrameLayout screen = new FrameLayout(this);
@@ -136,6 +147,17 @@ public class MainActivity extends Activity {
                 edit.setPadding(dp(10), 0, dp(4), 0);
                 edit.setOnClickListener(v -> changeCover(f));
                 line.addView(edit);
+                line.setAlpha(0f);
+                line.setTranslationX(dp(80));
+                line.animate().alpha(1).translationX(0).setDuration(350);
+                if (f.equals(current)) {
+                    thumb.setBackground(round(GREEN, 100));
+                    ObjectAnimator turn = ObjectAnimator.ofFloat(thumb, "rotation", 0f, 360f);
+                    turn.setDuration(3000);
+                    turn.setRepeatCount(ObjectAnimator.INFINITE);
+                    turn.setInterpolator(new LinearInterpolator());
+                    turn.start();
+                }
                 return line;
             }
         };
@@ -271,9 +293,10 @@ public class MainActivity extends Activity {
         full.addView(box);
         box.addView(button("Close ⌄", v -> closePlayer()), new LinearLayout.LayoutParams(-2, -2));
         disc = circle();
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(230), dp(230));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(200), dp(200));
         size.setMargins(0, dp(16), 0, dp(16));
         box.addView(disc, size);
+        box.addView(new Bars(), new LinearLayout.LayoutParams(dp(180), dp(32)));
         spin = ObjectAnimator.ofFloat(disc, "rotation", 0f, 360f);
         spin.setDuration(9000);
         spin.setRepeatCount(ObjectAnimator.INFINITE);
@@ -451,6 +474,9 @@ public class MainActivity extends Activity {
         animateSong();
         try {
             player = new MediaPlayer();
+            player.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+            ((AudioManager) getSystemService(AUDIO_SERVICE)).requestAudioFocus(
+                focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
             player.setDataSource(f.getPath());
             player.setOnPreparedListener(p -> {
                 ready = true;
@@ -458,6 +484,7 @@ public class MainActivity extends Activity {
                 p.start();
                 spin.start();
                 playButton.setText("⏸");
+                updateMedia();
             });
             player.setOnCompletionListener(p -> {
                 if (repeat) p.start();
@@ -482,6 +509,121 @@ public class MainActivity extends Activity {
         int size = queue.size();
         int i = shuffle ? new Random().nextInt(size) : queue.indexOf(current) + direction;
         play(queue.get((i + size) % size));
+    }
+
+    private boolean playing() {
+        return ready && player.isPlaying();
+    }
+
+    private void setupSession() {
+        session = new MediaSession(this, "Starkk");
+        session.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() { if (ready && !player.isPlaying()) toggle(); }
+            @Override public void onPause() { if (playing()) toggle(); }
+            @Override public void onSkipToNext() { step(1); }
+            @Override public void onSkipToPrevious() { step(-1); }
+            @Override public void onSeekTo(long position) {
+                if (ready) player.seekTo((int) position);
+                updateMedia();
+            }
+        });
+        session.setActive(true);
+        if (Build.VERSION.SDK_INT >= 26)
+            getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("play", "Music", NotificationManager.IMPORTANCE_LOW));
+    }
+
+    private PendingIntent action(String name) {
+        return PendingIntent.getService(this, 0,
+            new Intent(this, KeepAlive.class).setAction(name), PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    Notification notification() {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, "play") : new Notification.Builder(this);
+        return b.setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(current == null ? "Starkk" : title(current))
+            .setLargeIcon(current == null ? null : thumb(current))
+            .setContentIntent(PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", action("prev"))
+            .addAction(playing() ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                "Play or pause", action("toggle"))
+            .addAction(android.R.drawable.ic_media_next, "Next", action("next"))
+            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
+                .setShowActionsInCompactView(0, 1, 2))
+            .build();
+    }
+
+    private void updateMedia() {
+        if (current == null || !ready) return;
+        session.setMetadata(new MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, title(current))
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, thumb(current))
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, player.getDuration())
+            .build());
+        session.setPlaybackState(new PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+                | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO)
+            .setState(player.isPlaying() ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                player.getCurrentPosition(), 1f)
+            .build());
+        if (serviceOn) {
+            getSystemService(NotificationManager.class).notify(1, notification());
+            return;
+        }
+        Intent keep = new Intent(this, KeepAlive.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(keep);
+        else startService(keep);
+        serviceOn = true;
+    }
+
+    private void endService() {
+        stopService(new Intent(this, KeepAlive.class));
+        serviceOn = false;
+    }
+
+    public static class KeepAlive extends Service {
+        @Override
+        public IBinder onBind(Intent intent) {
+            return null;
+        }
+
+        @Override
+        public int onStartCommand(Intent intent, int flags, int id) {
+            MainActivity app = instance;
+            String name = intent == null ? null : intent.getAction();
+            if (app == null) stopSelf();
+            else if ("prev".equals(name)) app.step(-1);
+            else if ("next".equals(name)) app.step(1);
+            else if ("toggle".equals(name)) app.toggle();
+            else startForeground(1, app.notification());
+            return START_NOT_STICKY;
+        }
+    }
+
+    class Bars extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Bars() {
+            super(MainActivity.this);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float step = getWidth() / 15f;
+            double t = SystemClock.uptimeMillis() / 160.0;
+            paint.setColor(GREEN);
+            for (int i = 0; i < 15; i++) {
+                float level = playing() ? (float) (0.2 + 0.8 * Math.abs(Math.sin(t + i * 1.7))) : 0.15f;
+                canvas.drawRoundRect(i * step + step * 0.2f, getHeight() * (1 - level),
+                    (i + 1) * step - step * 0.2f, getHeight(), step, step, paint);
+            }
+            postInvalidateOnAnimation();
+        }
     }
 
     private void animateSong() {
@@ -584,6 +726,7 @@ public class MainActivity extends Activity {
             spin.resume();
             playButton.setText("⏸");
         }
+        updateMedia();
     }
 
     private void stop() {
@@ -612,6 +755,7 @@ public class MainActivity extends Activity {
                 if (f.equals(current)) {
                     stop();
                     current = null;
+                    endService();
                     miniTitle.setText("Choose a song");
                 }
                 queue.remove(f);
@@ -636,7 +780,7 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (full.getVisibility() == View.VISIBLE) closePlayer();
         else if (tab != 0) show(0);
-        else super.onBackPressed();
+        else moveTaskToBack(true);
     }
 
     private void pick(String type, int request) {
@@ -773,6 +917,9 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacks(tick);
         stop();
+        endService();
+        session.release();
+        instance = null;
         super.onDestroy();
     }
 }
