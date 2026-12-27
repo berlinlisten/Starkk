@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
         heading = text("Starkk", 24, Color.WHITE);
         heading.setPadding(dp(12), 0, 0, 0);
         header.addView(heading);
+        header.addView(button("Online", v -> startActivity(new Intent(this, OnlineActivity.class))), new LinearLayout.LayoutParams(-2, -2));
         root.addView(header);
 
         search = new EditText(this);
