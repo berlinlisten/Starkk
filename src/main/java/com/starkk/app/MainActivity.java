@@ -270,6 +270,7 @@ public class MainActivity extends Activity {
 
         setContentView(screen);
         show(0);
+        addBundledSongs();
         updateProfile();
         loadImages();
         show(intro, "intro");
@@ -353,6 +354,25 @@ public class MainActivity extends Activity {
         refresh();
     }
 
+        private void addBundledSongs() {
+        new Thread(() -> {
+            try {
+                for (String name : getAssets().list("songs")) {
+                    if (prefs.getBoolean("added_" + name, false)) continue;
+                    File temp = new File(getCacheDir(), "bundled");
+                    try (InputStream in = getAssets().open("songs/" + name);
+                         OutputStream out = new FileOutputStream(temp)) {
+                        byte[] buffer = new byte[8192];
+                        int n;
+                        while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+                    }
+                    if (temp.renameTo(new File(songDir(), name)))
+                        prefs.edit().putBoolean("added_" + name, true).apply();
+                }
+                runOnUiThread(() -> refresh());
+            } catch (IOException ignored) { }
+        }).start();
+    }
     private void refresh() {
         shown.clear();
         File[] all = songDir().listFiles();
