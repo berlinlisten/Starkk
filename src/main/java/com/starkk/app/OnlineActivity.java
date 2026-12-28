@@ -29,7 +29,14 @@ public class OnlineActivity extends Activity {
     private WebView web;
     private TextView songs, lists;
     private String type = "video";
-    private boolean results;
+    private boolean results, playing, shuffle, repeat;
+    private FrameLayout full;
+    private ImageView blur;
+    private TextView nowTitle, mini;
+    private Button playButton;
+    private final List<JSONObject> queue = new ArrayList<>();
+    private JSONArray shown = new JSONArray();
+    private int position;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -39,18 +46,6 @@ public class OnlineActivity extends Activity {
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{Color.rgb(100, 30, 18), Color.rgb(40, 16, 12), Color.rgb(18, 18, 18)}));
         root.setPadding(dp(14), dp(30), dp(14), 0);
-
-        web = new WebView(this);
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true);
-        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        web.setWebChromeClient(new WebChromeClient());
-        web.setVisibility(View.GONE);
-        TextView brand = heading("♫ Starkk Songs Player");
-        brand.setGravity(Gravity.CENTER);
-        brand.setPadding(0, 0, 0, dp(10));
-        root.addView(brand);
-        root.addView(web, new LinearLayout.LayoutParams(-1, dp(210)));
 
         LinearLayout top = row();
         box = new EditText(this);
@@ -86,7 +81,18 @@ public class OnlineActivity extends Activity {
         content = column();
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+        mini = text("", 14, Color.WHITE);
+        mini.setSingleLine();
+        mini.setBackground(round(CARD, 10));
+        mini.setPadding(dp(14), dp(14), dp(14), dp(14));
+        mini.setVisibility(View.GONE);
+        mini.setOnClickListener(v -> full.setVisibility(View.VISIBLE));
+        root.addView(mini);
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(root);
+        buildPlayer();
+        screen.addView(full);
+        setContentView(screen);
         choose("video");
         if (key().isEmpty()) askKey();
     }
@@ -206,6 +212,7 @@ public class OnlineActivity extends Activity {
     }
 
     private void showResults(JSONArray found) {
+        shown = found;
         content.removeAllViews();
         if (found.length() == 0) content.addView(heading("No results"));
         for (int i = 0; i < found.length(); i++) {
@@ -228,20 +235,167 @@ public class OnlineActivity extends Activity {
         }
     }
 
+    private void buildPlayer() {
+        full = new FrameLayout(this);
+        full.setBackgroundColor(Color.rgb(18, 18, 18));
+        full.setClickable(true);
+        full.setVisibility(View.GONE);
+        blur = new ImageView(this);
+        blur.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        blur.setColorFilter(Color.argb(150, 0, 0, 0), PorterDuff.Mode.SRC_ATOP);
+        full.addView(blur, new FrameLayout.LayoutParams(-1, -1));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout panel = column();
+        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+        panel.setPadding(dp(16), dp(30), dp(16), dp(16));
+        scroll.addView(panel);
+        full.addView(scroll);
+
+        panel.addView(pill("Close ⌄", v -> closePlayer()), new LinearLayout.LayoutParams(-2, -2));
+        TextView brand = heading("♫ Starkk Songs Player");
+        panel.addView(brand, new LinearLayout.LayoutParams(-2, -2));
+
+        web = new WebView(this);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        web.setWebChromeClient(new WebChromeClient());
+        web.addJavascriptInterface(new Bridge(), "Starkk");
+        panel.addView(web, new LinearLayout.LayoutParams(-1, dp(220)));
+
+        panel.addView(new Bars(), new LinearLayout.LayoutParams(dp(180), dp(40)));
+        nowTitle = text("", 19, Color.WHITE);
+        nowTitle.setGravity(Gravity.CENTER);
+        nowTitle.setMaxLines(2);
+        nowTitle.setPadding(0, dp(10), 0, dp(14));
+        panel.addView(nowTitle);
+
+        LinearLayout controls = row();
+        LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, -2, 1);
+        controls.addView(pill("⏮", v -> step(-1)), each);
+        playButton = pill("⏸", v -> web.evaluateJavascript(
+            "if(window.p){p.getPlayerState()==1?p.pauseVideo():p.playVideo()}", null));
+        controls.addView(playButton, each);
+        controls.addView(pill("⏭", v -> step(1)), each);
+        panel.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout extra = row();
+        extra.addView(pill("Shuffle: off", v -> {
+            shuffle = !shuffle;
+            ((Button) v).setText(shuffle ? "Shuffle: on" : "Shuffle: off");
+        }), each);
+        extra.addView(pill("Repeat: off", v -> {
+            repeat = !repeat;
+            ((Button) v).setText(repeat ? "Repeat: on" : "Repeat: off");
+        }), each);
+        panel.addView(extra, new LinearLayout.LayoutParams(-1, -2));
+    }
+
     private void play(JSONObject song) {
+        queue.clear();
+        JSONArray source = results ? shown : saved("played");
+        for (int i = 0; i < source.length(); i++) queue.add(source.optJSONObject(i));
+        position = 0;
+        for (int i = 0; i < queue.size(); i++)
+            if (queue.get(i).optString("id").equals(song.optString("id"))) position = i;
+        load(song);
+    }
+
+    private void load(JSONObject song) {
         String id = song.optString("id");
-        String path = song.optBoolean("list") ? "videoseries?list=" + id + "&" : id + "?";
-        web.setVisibility(View.VISIBLE);
+        boolean list = song.optBoolean("list");
+        full.setVisibility(View.VISIBLE);
+        nowTitle.setText(song.optString("title"));
+        mini.setText("♪  " + song.optString("title"));
+        mini.setVisibility(View.VISIBLE);
+        blurFrom(song.optString("img"));
+        String options = "playerVars:{autoplay:1,playsinline:1,fs:0"
+            + (list ? ",listType:'playlist',list:'" + id + "'}" : "},videoId:'" + id + "'");
         web.loadDataWithBaseURL("https://com.starkk.app",
-            "<body style='margin:0;background:#000'><iframe width='100%' height='100%' frameborder='0' "
-            + "src='https://www.youtube.com/embed/" + path + "autoplay=1&playsinline=1&fs=0' "
-            + "allow='autoplay; encrypted-media' referrerpolicy='strict-origin-when-cross-origin'>"
-            + "</iframe></body>", "text/html", "UTF-8", null);
+            "<meta name='referrer' content='strict-origin-when-cross-origin'>"
+            + "<style>body{margin:0;background:#000}</style><div id='v'></div>"
+            + "<script src='https://www.youtube.com/iframe_api'></script><script>var p;"
+            + "function onYouTubeIframeAPIReady(){p=new YT.Player('v',{width:'100%',height:'220',"
+            + options + ",events:{onStateChange:function(e){Starkk.state(e.data)}}})}</script>",
+            "text/html", "UTF-8", null);
         JSONArray old = saved("played"), fresh = new JSONArray().put(song);
         for (int i = 0; i < old.length() && fresh.length() < 15; i++)
             if (!old.optJSONObject(i).optString("id").equals(id)) fresh.put(old.optJSONObject(i));
         prefs.edit().putString("played", fresh.toString()).apply();
         if (!results) home();
+    }
+
+    private void step(int direction) {
+        if (queue.isEmpty()) return;
+        if (queue.get(position).optBoolean("list")) {
+            web.evaluateJavascript("if(window.p)p." + (direction > 0 ? "nextVideo()" : "previousVideo()"), null);
+            return;
+        }
+        int size = queue.size();
+        position = shuffle ? new Random().nextInt(size) : (position + direction + size) % size;
+        load(queue.get(position));
+    }
+
+    private void closePlayer() {
+        web.evaluateJavascript("if(window.p&&p.pauseVideo)p.pauseVideo()", null);
+        full.setVisibility(View.GONE);
+    }
+
+    private void blurFrom(String address) {
+        loader.execute(() -> {
+            try (InputStream in = new URL(address).openStream()) {
+                Bitmap b = BitmapFactory.decodeStream(in);
+                if (b == null) return;
+                Bitmap soft = Bitmap.createScaledBitmap(
+                    Bitmap.createScaledBitmap(b, 20, 20, true), 200, 200, true);
+                runOnUiThread(() -> blur.setImageBitmap(soft));
+            } catch (Exception ignored) { }
+        });
+    }
+
+    private Button pill(String label, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(round(Color.rgb(45, 45, 45), 24));
+        b.setOnClickListener(action);
+        return b;
+    }
+
+    public class Bridge {
+        @JavascriptInterface
+        public void state(int code) {
+            runOnUiThread(() -> {
+                playing = code == 1;
+                playButton.setText(playing ? "⏸" : "▶");
+                if (code != 0 || full.getVisibility() != View.VISIBLE) return;
+                if (queue.get(position).optBoolean("list")) return;
+                if (repeat) load(queue.get(position));
+                else step(1);
+            });
+        }
+    }
+
+    class Bars extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Bars() {
+            super(OnlineActivity.this);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float step = getWidth() / 15f;
+            double t = android.os.SystemClock.uptimeMillis() / 160.0;
+            paint.setColor(GREEN);
+            for (int i = 0; i < 15; i++) {
+                float level = playing ? (float) (0.2 + 0.8 * Math.abs(Math.sin(t + i * 1.7))) : 0.15f;
+                canvas.drawRoundRect(i * step + step * 0.2f, getHeight() * (1 - level),
+                    (i + 1) * step - step * 0.2f, getHeight(), step, step, paint);
+            }
+            postInvalidateOnAnimation();
+        }
     }
 
     private void remember(String name, String value) {
@@ -341,7 +495,8 @@ public class OnlineActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (results) {
+        if (full.getVisibility() == View.VISIBLE) closePlayer();
+        else if (results) {
             box.setText("");
             home();
         } else super.onBackPressed();
